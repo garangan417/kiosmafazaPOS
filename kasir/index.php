@@ -206,9 +206,7 @@ style="z-index: 1050; display: none;">
 <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
 <h6 class="fw-bold mb-0"><i class="bi bi-cart3 text-primary me-2"></i>Keranjang Belanja</h6>
 <div class="d-flex gap-2">
-  <button type="button" class="btn btn-sm btn-success fw-bold" onclick="openModalDaftarUtang()">
-    <i class="bi bi-cash-coin me-1"></i> Daftar Utang
-  </button>
+  
   <button type="button" class="btn btn-sm btn-outline-danger" onclick="clearCart()">
     <i class="bi bi-trash me-1"></i> Kosongkan
   </button>

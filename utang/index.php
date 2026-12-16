@@ -15,6 +15,34 @@ if (!function_exists('formatRupiah')) {
     }
 }
 
+/**
+ * Ambil saldo_akhir terakhir dari tabel transaksi (sinkron dengan keuangan/index.php)
+ */
+function getSaldoTerakhir(PDO $pdo): float {
+    $stmt = $pdo->query("
+        SELECT saldo_akhir
+        FROM transaksi
+        ORDER BY tanggal DESC, id DESC
+        LIMIT 1
+    ");
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    return $row ? floatval($row['saldo_akhir']) : 0.0;
+}
+
+/**
+ * Insert transaksi masuk ke buku kas (tanpa commit/rollback — ikut transaksi pemanggil)
+ */
+function insertTransaksiMasuk(PDO $pdo, string $tanggal, string $kategori, float $nominal, string $keterangan): void {
+    $saldoTerakhir = getSaldoTerakhir($pdo);
+    $saldoAkhirBaru = $saldoTerakhir + $nominal;
+
+    $stmt = $pdo->prepare("
+        INSERT INTO transaksi (tanggal, tipe, kategori, nominal, saldo_akhir, keterangan)
+        VALUES (?, 'masuk', ?, ?, ?, ?)
+    ");
+    $stmt->execute([$tanggal, $kategori, $nominal, $saldoAkhirBaru, $keterangan]);
+}
+
 $errorMsg = '';
 $successMsg = '';
 $isHtmx = isset($_SERVER['HTTP_HX_REQUEST']);
@@ -42,8 +70,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($tipe === 'utang') {
                 $ketUtang = $keterangan ?: "Catatan Utang Manual";
                 $stmtUtang = $pdoPelanggan->prepare("
-                INSERT INTO utang (pelanggan_id, tipe, nominal, keterangan, created_at)
-                VALUES (?, 'utang', ?, ?, ?)
+                    INSERT INTO utang (pelanggan_id, tipe, nominal, keterangan, created_at)
+                    VALUES (?, 'utang', ?, ?, ?)
                 ");
                 $stmtUtang->execute([$pelangganId, $nominal, $ketUtang, $createdAt]);
                 $successMsg = "Utang baru sebesar " . formatRupiah($nominal) . " berhasil ditambahkan!";
@@ -53,7 +81,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // TIPE: BAYAR / CICIL
             // ============================================================
             elseif ($tipe === 'bayar') {
-                // Cek sisa utang SEBELUM bayar
                 $sisaSebelumBayar = hitungSisaUtangPelanggan($pdoPelanggan, $pelangganId);
 
                 if ($sisaSebelumBayar <= 0) {
@@ -61,15 +88,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } elseif ($nominal > $sisaSebelumBayar) {
                     $errorMsg = "Nominal bayar (" . formatRupiah($nominal) . ") melebihi sisa utang (" . formatRupiah($sisaSebelumBayar) . ")!";
                 } else {
-                    // Simpan pembayaran
+                    // Simpan pembayaran ke tabel utang
                     $ketPelunasan = "Pembayaran Utang - a.n {$namaPelanggan}";
                     if (!empty($keterangan)) {
                         $ketPelunasan .= " | Ket: " . $keterangan;
                     }
 
                     $stmtUtang = $pdoPelanggan->prepare("
-                    INSERT INTO utang (pelanggan_id, tipe, nominal, keterangan, created_at)
-                    VALUES (?, 'bayar', ?, ?, ?)
+                        INSERT INTO utang (pelanggan_id, tipe, nominal, keterangan, created_at)
+                        VALUES (?, 'bayar', ?, ?, ?)
                     ");
                     $stmtUtang->execute([$pelangganId, $nominal, $ketPelunasan, $createdAt]);
 
@@ -77,15 +104,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $sisaUtang = hitungSisaUtangPelanggan($pdoPelanggan, $pelangganId);
 
                     // ============================================================
-                    // JIKA LUNAS -> PINDAHKAN ITEM KE PENJUALAN / DOMPET
+                    // TANGGAL UNTUK BUKU KAS — LENGKAP DENGAN JAM
+                    // ============================================================
+                    $tglKas = $createdAt; // format: YYYY-MM-DD HH:MM:SS
+
+                    // Koneksi yang dipakai untuk transaksi buku kas.
+                    // Jika $pdoBarang alias dari $pdo, ini sama saja.
+                    $pdoKas = ($pdoBarang instanceof PDO) ? $pdoBarang : $pdo;
+
+                    // ============================================================
+                    // JIKA LUNAS -> PINDAHKAN ITEM KE PENJUALAN + CATAT TRANSAKSI
                     // ============================================================
                     if ($sisaUtang <= 0) {
-                        // Tracking reset
+                        // Tracking reset: cari range id sesi utang terakhir
                         $stmtAll = $pdoPelanggan->prepare("
-                        SELECT id, tipe, nominal
-                        FROM utang
-                        WHERE pelanggan_id = ?
-                        ORDER BY id ASC
+                            SELECT id, tipe, nominal
+                            FROM utang
+                            WHERE pelanggan_id = ?
+                            ORDER BY id ASC
                         ");
                         $stmtAll->execute([$pelangganId]);
                         $allUtang = $stmtAll->fetchAll(PDO::FETCH_ASSOC);
@@ -110,30 +146,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                         $lastResetId = end($resetIds);
                         $prevResetId = count($resetIds) >= 2
-                        ? $resetIds[count($resetIds) - 2]
-                        : 0;
+                            ? $resetIds[count($resetIds) - 2]
+                            : 0;
 
-                        // Ambil item utang dalam range sesi ini
                         $stmtItems = $pdoPelanggan->prepare("
-                        SELECT id, nominal, keterangan, items_json, created_at
-                        FROM utang
-                        WHERE pelanggan_id = ?
-                        AND tipe = 'utang'
-                        AND id > ? AND id <= ?
-                        ORDER BY id ASC
+                            SELECT id, nominal, keterangan, items_json, created_at
+                            FROM utang
+                            WHERE pelanggan_id = ?
+                              AND tipe = 'utang'
+                              AND id > ? AND id <= ?
+                            ORDER BY id ASC
                         ");
                         $stmtItems->execute([$pelangganId, $prevResetId, $lastResetId]);
                         $rowsUtang = $stmtItems->fetchAll(PDO::FETCH_ASSOC);
 
                         if (!empty($rowsUtang)) {
-                            // FIX: Hanya 1 kali beginTransaction (pdoBarang === pdo)
                             $pdoBarang->beginTransaction();
 
                             try {
+                                $adaItem = false;
+
                                 foreach ($rowsUtang as $row) {
                                     $itemsList = !empty($row['items_json'])
-                                    ? json_decode($row['items_json'], true)
-                                    : [];
+                                        ? json_decode($row['items_json'], true)
+                                        : [];
 
                                     $noFakturLunas = 'PAY-' . date('Ymd-His') . '-' . rand(100, 999);
                                     $tanggalTrx = $createdAt;
@@ -165,11 +201,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             }
                                         }
 
-                                        // 1. Simpan barang fisik ke penjualan
+                                        // 1. Barang fisik -> penjualan + penjualan_detail + transaksi
                                         if (!empty($itemsBarangFisik)) {
+                                            $adaItem = true;
                                             $stmtPenjualan = $pdoBarang->prepare("
-                                            INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
-                                            VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
+                                                INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
+                                                VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
                                             ");
                                             $stmtPenjualan->execute([
                                                 $noFakturLunas,
@@ -183,56 +220,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             $penjualanId = $pdoBarang->lastInsertId();
 
                                             $stmtDetail = $pdoBarang->prepare("
-                                            INSERT INTO penjualan_detail (penjualan_id, barang_kemasan_id, nama_barang, nama_kemasan, qty, satuan, harga_beli, harga_jual, jenis_harga, subtotal)
-                                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                                INSERT INTO penjualan_detail (penjualan_id, barang_kemasan_id, nama_barang, nama_kemasan, qty, satuan, harga_beli, harga_jual, jenis_harga, subtotal)
+                                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                             ");
 
                                             foreach ($itemsBarangFisik as $it) {
                                                 $stmtDetail->execute([
                                                     $penjualanId,
                                                     intval($it['kemasan_id'] ?? 0) > 0 ? intval($it['kemasan_id']) : NULL,
-                                                                     $it['nama_barang'] ?? 'Item Utang',
-                                                                     $it['nama_kemasan'] ?? '',
-                                                                     floatval($it['qty'] ?? 1),
-                                                                     $it['satuan'] ?? 'PCS',
-                                                                     floatval($it['harga_beli'] ?? 0),
-                                                                     floatval($it['harga_jual'] ?? 0),
-                                                                     $it['jenis_harga'] ?? 'ECER',
-                                                                     floatval($it['subtotal'] ?? ($it['harga_jual'] * $it['qty']))
+                                                    $it['nama_barang'] ?? 'Item Utang',
+                                                    $it['nama_kemasan'] ?? '',
+                                                    floatval($it['qty'] ?? 1),
+                                                    $it['satuan'] ?? 'PCS',
+                                                    floatval($it['harga_beli'] ?? 0),
+                                                    floatval($it['harga_jual'] ?? 0),
+                                                    $it['jenis_harga'] ?? 'ECER',
+                                                    floatval($it['subtotal'] ?? ($it['harga_jual'] * $it['qty']))
                                                 ]);
                                             }
+
+                                            // Catat ke transaksi (buku kas) kategori Pelunasan Utang
+                                            insertTransaksiMasuk(
+                                                $pdoKas,
+                                                $tglKas,
+                                                'Pelunasan Utang',
+                                                $subtotalFisik,
+                                                "Pelunasan Utang Barang a.n {$namaPelanggan}"
+                                            );
                                         }
 
-                                        // 2. Simpan PPOB/Jasa ke dompet keuangan
+                                        // 2. PPOB / Jasa -> transaksi kategori PPOB & Jasa
                                         if ($subtotalPpob > 0) {
-                                            $stmtLast = $pdo->query("SELECT saldo_akhir FROM transaksi ORDER BY id DESC LIMIT 1");
-                                            $lastRow  = $stmtLast->fetch(PDO::FETCH_ASSOC);
-                                            $saldoTerakhir = $lastRow ? floatval($lastRow['saldo_akhir']) : 0;
-
-                                            $saldoAkhirBaru = $saldoTerakhir + $subtotalPpob;
-                                            $tglKas = date('Y-m-d', strtotime($createdAt));
+                                            $adaItem = true;
                                             $ketPpobText = !empty($rincianPpobText) ? " (" . implode(', ', $rincianPpobText) . ")" : "";
                                             $ketKas = "Pelunasan Utang PPOB/Jasa a.n {$namaPelanggan}" . $ketPpobText;
 
-                                            $stmtKeuangan = $pdo->prepare("
-                                            INSERT INTO transaksi (tanggal, tipe, kategori, nominal, saldo_akhir, keterangan)
-                                            VALUES (?, 'masuk', 'PPOB & Jasa', ?, ?, ?)
-                                            ");
-                                            $stmtKeuangan->execute([
+                                            insertTransaksiMasuk(
+                                                $pdoKas,
                                                 $tglKas,
+                                                'PPOB & Jasa',
                                                 $subtotalPpob,
-                                                $saldoAkhirBaru,
                                                 $ketKas
-                                            ]);
+                                            );
                                         }
-
                                     } else {
                                         // Utang manual / tanpa JSON
                                         $nominalUtang = floatval($row['nominal']);
                                         if ($nominalUtang > 0) {
+                                            $adaItem = true;
                                             $stmtPenjualan = $pdoBarang->prepare("
-                                            INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
-                                            VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
+                                                INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
+                                                VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
                                             ");
                                             $stmtPenjualan->execute([
                                                 $noFakturLunas,
@@ -246,8 +284,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             $penjualanId = $pdoBarang->lastInsertId();
 
                                             $stmtDetail = $pdoBarang->prepare("
-                                            INSERT INTO penjualan_detail (penjualan_id, barang_kemasan_id, nama_barang, nama_kemasan, qty, satuan, harga_beli, harga_jual, jenis_harga, subtotal)
-                                            VALUES (?, NULL, ?, 'NON_STOK', 1, 'TRANSAKSI', 0, ?, 'ECER', ?)
+                                                INSERT INTO penjualan_detail (penjualan_id, barang_kemasan_id, nama_barang, nama_kemasan, qty, satuan, harga_beli, harga_jual, jenis_harga, subtotal)
+                                                VALUES (?, NULL, ?, 'NON_STOK', 1, 'TRANSAKSI', 0, ?, 'ECER', ?)
                                             ");
                                             $stmtDetail->execute([
                                                 $penjualanId,
@@ -255,13 +293,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                 $nominalUtang,
                                                 $nominalUtang
                                             ]);
+
+                                            // Catat ke transaksi (buku kas) kategori Pelunasan Utang
+                                            insertTransaksiMasuk(
+                                                $pdoKas,
+                                                $tglKas,
+                                                'Pelunasan Utang',
+                                                $nominalUtang,
+                                                "Pelunasan Utang Manual a.n {$namaPelanggan}"
+                                            );
                                         }
                                     }
                                 }
 
+                                // Fallback kalau tidak ada item yang tercatat
+                                if (!$adaItem) {
+                                    insertTransaksiMasuk(
+                                        $pdoKas,
+                                        $tglKas,
+                                        'Pelunasan Utang',
+                                        $nominal,
+                                        "Pelunasan Utang a.n {$namaPelanggan}"
+                                    );
+                                }
+
                                 $pdoBarang->commit();
 
-                                $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>! Barang resmi masuk ke laporan penjualan.";
+                                $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>! Barang resmi masuk ke laporan penjualan & buku kas.";
 
                             } catch (Exception $e) {
                                 if ($pdoBarang->inTransaction()) {
@@ -270,9 +328,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 throw $e;
                             }
                         } else {
+                            // Tidak ada rowsUtang (kemungkinan utang lama tanpa JSON)
+                            insertTransaksiMasuk(
+                                $pdoKas,
+                                $tglKas,
+                                'Pelunasan Utang',
+                                $nominal,
+                                "Pelunasan Utang a.n {$namaPelanggan}"
+                            );
+
                             $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>!";
                         }
                     } else {
+                        // Cicilan (belum lunas) -> tetap catat uang masuk ke buku kas
+                        insertTransaksiMasuk(
+                            $pdoKas,
+                            $tglKas,
+                            'Pelunasan Utang',
+                            $nominal,
+                            "Cicilan Utang a.n {$namaPelanggan}"
+                        );
+
                         $successMsg = "Cicilan " . formatRupiah($nominal) . " berhasil. Sisa utang: " . formatRupiah($sisaUtang) . ". (Belum lunas).";
                     }
                 }
@@ -285,16 +361,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // ============================================================
-    // FIX: Simpan pesan ke session sebelum redirect
-    // ============================================================
     if (!$isHtmx) {
-        if (!empty($successMsg)) {
-            $_SESSION['toast_success'] = $successMsg;
-        }
-        if (!empty($errorMsg)) {
-            $_SESSION['toast_error'] = $errorMsg;
-        }
+        if (!empty($successMsg)) $_SESSION['toast_success'] = $successMsg;
+        if (!empty($errorMsg))   $_SESSION['toast_error']   = $errorMsg;
 
         $referer = $_SERVER['HTTP_REFERER'] ?? BASE_URL . 'pelanggan/';
         header("Location: " . $referer);
@@ -308,10 +377,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $riwayatUtang = [];
 try {
     $sql = "SELECT u.*, p.nama
-    FROM utang u
-    JOIN pelanggan p ON u.pelanggan_id = p.id
-    ORDER BY u.created_at DESC, u.id DESC
-    LIMIT 50";
+            FROM utang u
+            JOIN pelanggan p ON u.pelanggan_id = p.id
+            ORDER BY u.created_at DESC, u.id DESC
+            LIMIT 50";
     $stmt = $pdoPelanggan->query($sql);
     $riwayatUtang = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {

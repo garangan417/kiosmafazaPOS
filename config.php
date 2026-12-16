@@ -84,5 +84,7 @@ if (!function_exists('formatRupiah')) {
     }
 }
 
+define('KEUANGAN_PIN', $_ENV['KEUANGAN_PIN'] ?? '');
+
 // Set zona waktu PHP agar pas dengan waktu lokal
 date_default_timezone_set('Asia/Makassar');
