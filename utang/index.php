@@ -9,6 +9,8 @@ require_once BASE_PATH . 'database/db_barang.php';
 require_once BASE_PATH . 'database/db_pelanggan.php';
 require_once BASE_PATH . 'database/db.php';
 
+$pageTitle = 'Utang';
+
 if (!function_exists('formatRupiah')) {
     function formatRupiah($nominal) {
         return 'Rp ' . number_format((float)$nominal, 0, ',', '.');

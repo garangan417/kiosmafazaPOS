@@ -8,6 +8,8 @@ require_once BASE_PATH . 'database/db_barang.php';
 require_once BASE_PATH . 'database/query_barang.php';
 require_once BASE_PATH . 'database/query_stok_v2.php'; 
 
+$pageTitle = 'Data Barang';
+
 // TANGKAP PARAMETER URL (SEARCH, KATEGORI & BARCODE REDIRECT)
 $barcodeFromUrl = isset($_GET['barcode']) ? trim($_GET['barcode']) : '';
 $searchQuery    = isset($_GET['q']) ? trim($_GET['q']) : '';

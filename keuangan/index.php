@@ -7,6 +7,8 @@ require_once __DIR__ . '/../config.php';
 require_once BASE_PATH . 'database/db.php';
 require_once __DIR__ . '/auth_mini.php';
 
+$pageTitle = 'Keuangan';
+
 // ============================================================
 // KONFIGURASI PAGINASI
 // ============================================================

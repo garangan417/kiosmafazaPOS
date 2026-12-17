@@ -2,6 +2,8 @@
 require_once __DIR__ . '/../config.php';
 require_once BASE_PATH . 'database/db_pelanggan.php';
 
+$pageTitle = 'Pelanggan';
+
 // Pastikan fungsi formatRupiah ada agar tidak error jika belum ter-include dari config
 if (!function_exists('formatRupiah')) {
     function formatRupiah($nominal) {

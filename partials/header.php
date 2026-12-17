@@ -19,7 +19,12 @@ $current_page = $_SERVER['REQUEST_URI'];
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Mafaza App</title>
+  <?php
+$baseTitle = 'Mafaza';
+$pageTitle = isset($pageTitle) && trim($pageTitle) !== '' ? trim($pageTitle) : '';
+$fullTitle = $pageTitle !== '' ? $baseTitle . ' | ' . $pageTitle : $baseTitle;
+?>
+<title><?= htmlspecialchars($fullTitle); ?></title>
 
   <!-- CSS Assets (Lokal) -->
   <link rel="stylesheet" href="/assets/css/bootstrap.min.css">

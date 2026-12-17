@@ -11,6 +11,8 @@
  * Commercial exploitation or redistribution without permission is strictly prohibited.
  */
 // kasir/index.php
+
+$pageTitle = 'Kasir';
 require_once __DIR__ . '/../config.php';
 require_once BASE_PATH . 'database/db_barang.php';
 require_once BASE_PATH . 'database/query_pos.php';
@@ -25,7 +27,11 @@ $cfgStok   = getPengaturanStok($pdoBarang);
 $stokAktif = $cfgStok['fitur_stok']; // true / false
 
 require_once BASE_PATH . 'partials/header.php';
+
+
 ?>
+
+
 
 <!-- ============================================================ -->
 <!-- CSS KHUSUS DROPDOWN PENCARIAN                                 -->
@@ -542,7 +548,7 @@ title="Tambah Pelanggan Baru">
 <div id="receiptArea" class="receipt-58mm">
 <div class="text-center mb-2">
 <h5 class="fw-bold mb-0 text-uppercase">KIOS MAFAZA</h5>
-<small class="d-block text-muted">Jl. Raya Utama No. 123</small>
+<small class="d-block text-muted">Jl. jend Sudirman</small>
 <small class="d-block text-muted">Telp/WA: 0812-3456-7890</small>
 <div class="border-top-dashed my-2"></div>
 </div>

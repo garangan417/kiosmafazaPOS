@@ -11,6 +11,8 @@ require_once __DIR__ . '/../config.php';
 require_once BASE_PATH . 'database/db_barang.php';
 require_once BASE_PATH . 'database/query_harga.php';
 
+$pageTitle = 'Harga';
+
 // TANGKAP QUERY PENCARIAN, KATEGORI & HALAMAN DARI URL
 $search     = trim($_GET['search'] ?? '');
 $kategoriId = intval($_GET['kategori_id'] ?? 0);

@@ -7,6 +7,8 @@ require_once __DIR__ . '/../config.php';
 require_once BASE_PATH . 'database/db_barang.php';
 require_once BASE_PATH . 'database/query_grafik.php';
 
+$pageTitle = 'Laporan';
+
 // Filter Tanggal (Default: Hari Ini)
 $tglMulai   = $_GET['tgl_mulai'] ?? date('Y-m-d');
 $tglSelesai = $_GET['tgl_selesai'] ?? date('Y-m-d');
