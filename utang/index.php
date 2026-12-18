@@ -105,17 +105,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     // Hitung sisa utang setelah bayar
                     $sisaUtang = hitungSisaUtangPelanggan($pdoPelanggan, $pelangganId);
 
-                    // ============================================================
-                    // TANGGAL UNTUK BUKU KAS — LENGKAP DENGAN JAM
-                    // ============================================================
-                    $tglKas = $createdAt; // format: YYYY-MM-DD HH:MM:SS
+                    // Tanggal untuk buku kas — lengkap dengan jam
+                    $tglKas = $createdAt;
 
                     // Koneksi yang dipakai untuk transaksi buku kas.
-                    // Jika $pdoBarang alias dari $pdo, ini sama saja.
                     $pdoKas = ($pdoBarang instanceof PDO) ? $pdoBarang : $pdo;
 
                     // ============================================================
-                    // JIKA LUNAS -> PINDAHKAN ITEM KE PENJUALAN + CATAT TRANSAKSI
+                    // JIKA LUNAS -> PINDAHKAN ITEM KE PENJUALAN (BARANG) & TRANSAKSI (PPOB)
                     // ============================================================
                     if ($sisaUtang <= 0) {
                         // Tracking reset: cari range id sesi utang terakhir
@@ -166,8 +163,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $pdoBarang->beginTransaction();
 
                             try {
-                                $adaItem = false;
-
                                 foreach ($rowsUtang as $row) {
                                     $itemsList = !empty($row['items_json'])
                                         ? json_decode($row['items_json'], true)
@@ -203,9 +198,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             }
                                         }
 
-                                        // 1. Barang fisik -> penjualan + penjualan_detail + transaksi
+                                        // 1. Barang fisik -> HANYA penjualan + penjualan_detail
                                         if (!empty($itemsBarangFisik)) {
-                                            $adaItem = true;
                                             $stmtPenjualan = $pdoBarang->prepare("
                                                 INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
                                                 VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
@@ -240,20 +234,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                     floatval($it['subtotal'] ?? ($it['harga_jual'] * $it['qty']))
                                                 ]);
                                             }
-
-                                            // Catat ke transaksi (buku kas) kategori Pelunasan Utang
-                                            insertTransaksiMasuk(
-                                                $pdoKas,
-                                                $tglKas,
-                                                'Pelunasan Utang',
-                                                $subtotalFisik,
-                                                "Pelunasan Utang Barang a.n {$namaPelanggan}"
-                                            );
                                         }
 
                                         // 2. PPOB / Jasa -> transaksi kategori PPOB & Jasa
                                         if ($subtotalPpob > 0) {
-                                            $adaItem = true;
                                             $ketPpobText = !empty($rincianPpobText) ? " (" . implode(', ', $rincianPpobText) . ")" : "";
                                             $ketKas = "Pelunasan Utang PPOB/Jasa a.n {$namaPelanggan}" . $ketPpobText;
 
@@ -266,10 +250,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                             );
                                         }
                                     } else {
-                                        // Utang manual / tanpa JSON
+                                        // Utang manual / tanpa JSON -> HANYA penjualan (NON_STOK)
                                         $nominalUtang = floatval($row['nominal']);
                                         if ($nominalUtang > 0) {
-                                            $adaItem = true;
                                             $stmtPenjualan = $pdoBarang->prepare("
                                                 INSERT INTO penjualan (no_faktur, pelanggan_id, total_kotor, diskon, total_bersih, bayar, kembalian, metode_bayar, catatan, tanggal)
                                                 VALUES (?, ?, ?, 0, ?, ?, 0, 'TUNAI', ?, ?)
@@ -295,33 +278,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                                 $nominalUtang,
                                                 $nominalUtang
                                             ]);
-
-                                            // Catat ke transaksi (buku kas) kategori Pelunasan Utang
-                                            insertTransaksiMasuk(
-                                                $pdoKas,
-                                                $tglKas,
-                                                'Pelunasan Utang',
-                                                $nominalUtang,
-                                                "Pelunasan Utang Manual a.n {$namaPelanggan}"
-                                            );
                                         }
                                     }
                                 }
 
-                                // Fallback kalau tidak ada item yang tercatat
-                                if (!$adaItem) {
-                                    insertTransaksiMasuk(
-                                        $pdoKas,
-                                        $tglKas,
-                                        'Pelunasan Utang',
-                                        $nominal,
-                                        "Pelunasan Utang a.n {$namaPelanggan}"
-                                    );
-                                }
-
                                 $pdoBarang->commit();
 
-                                $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>! Barang resmi masuk ke laporan penjualan & buku kas.";
+                                $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>! Barang resmi masuk ke laporan penjualan.";
 
                             } catch (Exception $e) {
                                 if ($pdoBarang->inTransaction()) {
@@ -331,6 +294,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             }
                         } else {
                             // Tidak ada rowsUtang (kemungkinan utang lama tanpa JSON)
+                            // Fallback: catat uang masuk ke buku kas
                             insertTransaksiMasuk(
                                 $pdoKas,
                                 $tglKas,
@@ -342,15 +306,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $successMsg = "Pembayaran " . formatRupiah($nominal) . " berhasil. Utang <strong>LUNAS</strong>!";
                         }
                     } else {
-                        // Cicilan (belum lunas) -> tetap catat uang masuk ke buku kas
-                        insertTransaksiMasuk(
-                            $pdoKas,
-                            $tglKas,
-                            'Pelunasan Utang',
-                            $nominal,
-                            "Cicilan Utang a.n {$namaPelanggan}"
-                        );
-
+                        // Cicilan (belum lunas) -> TIDAK dicatat ke buku kas
+                        // (baru dicatat saat lunas, sesuai jenis item: barang ke penjualan, PPOB ke transaksi)
                         $successMsg = "Cicilan " . formatRupiah($nominal) . " berhasil. Sisa utang: " . formatRupiah($sisaUtang) . ". (Belum lunas).";
                     }
                 }
