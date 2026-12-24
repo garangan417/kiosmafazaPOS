@@ -811,5 +811,97 @@ window.STOK_AKTIF = <?= $stokAktif ? 'true' : 'false'; ?>;
   </div>
 </div>
 
+
+<script>
+// ============================================================
+// GLOBAL SCANNER DETECTOR
+// Deteksi input scanner meskipun fokus kursor di luar #inputScan
+// ============================================================
+(function() {
+  const SCAN_SPEED_THRESHOLD = 80; // ms antar karakter (scanner biasanya < 50ms)
+  const MIN_SCAN_LENGTH = 3;       // minimal panjang barcode
+
+  let buffer = '';
+  let lastKeyTime = 0;
+
+  const MANUAL_INPUT_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+
+  function resetBuffer() {
+    buffer = '';
+    lastKeyTime = 0;
+  }
+
+  function isScannerInput(e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return false;
+    if (e.key.length > 1 && e.key !== 'Enter' && e.key !== 'Tab') return false;
+    return true;
+  }
+
+  document.addEventListener('keydown', function(e) {
+    if (!isScannerInput(e)) return;
+
+    const activeEl = document.activeElement;
+    const isInManualInput = activeEl && activeEl.matches(MANUAL_INPUT_SELECTOR);
+
+    // Kalau fokus sudah di #inputScan, biarkan alur normal
+    if (activeEl && activeEl.id === 'inputScan') {
+      resetBuffer();
+      return;
+    }
+
+    // Jika tombol Enter / Tab ditekan
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      // Cek apakah buffer terlihat seperti scanner (cepat & panjang)
+      if (buffer.length >= MIN_SCAN_LENGTH) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const scannedCode = buffer;
+        resetBuffer();
+
+        const inputScan = document.getElementById('inputScan');
+        if (inputScan) {
+          inputScan.focus();
+          inputScan.value = scannedCode;
+
+          // Trigger event input
+          inputScan.dispatchEvent(new Event('input', { bubbles: true }));
+
+          // Trigger event Enter agar handler pencarian/keranjang jalan
+          inputScan.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true
+          }));
+        }
+      } else {
+        resetBuffer();
+      }
+      return;
+    }
+
+    // Karakter printable: kumpulkan ke buffer & cek kecepatan
+    if (e.key.length === 1) {
+      const now = Date.now();
+      const delta = now - lastKeyTime;
+      lastKeyTime = now;
+
+      // Kalau jeda terlalu lama, reset buffer (bukan scanner)
+      if (delta > SCAN_SPEED_THRESHOLD && buffer.length > 0) {
+        resetBuffer();
+      }
+
+      buffer += e.key;
+    }
+  }, true); // capture phase
+
+  // Reset buffer kalau user klik mouse
+  document.addEventListener('mousedown', resetBuffer, true);
+})();
+</script>
+
 <!-- ============================================================ -->
 <?php require_once BASE_PATH . 'partials/kasirfooter.php'; ?>
