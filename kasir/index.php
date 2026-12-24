@@ -814,45 +814,72 @@ window.STOK_AKTIF = <?= $stokAktif ? 'true' : 'false'; ?>;
 
 <script>
 // ============================================================
-// GLOBAL SCANNER DETECTOR
-// Deteksi input scanner meskipun fokus kursor di luar #inputScan
+// GLOBAL SCANNER DETECTOR (FIXED v2)
+// Scanner HANYA masuk ke #inputScan.
+// Ketikan manual di kolom lain (Uang Diterima, QTY, dll) tetap normal.
 // ============================================================
 (function() {
-  const SCAN_SPEED_THRESHOLD = 80; // ms antar karakter (scanner biasanya < 50ms)
+  const SCAN_SPEED_THRESHOLD = 80; // ms antar karakter scanner
   const MIN_SCAN_LENGTH = 3;       // minimal panjang barcode
 
   let buffer = '';
   let lastKeyTime = 0;
+  let pendingReplay = []; // karakter yang mungkin manual, untuk dikembalikan
+  let replayTimer = null;
 
   const MANUAL_INPUT_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
 
   function resetBuffer() {
     buffer = '';
     lastKeyTime = 0;
+    pendingReplay = [];
+    if (replayTimer) {
+      clearTimeout(replayTimer);
+      replayTimer = null;
+    }
   }
 
-  function isScannerInput(e) {
+  function isAllowedKey(e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     if (e.key.length > 1 && e.key !== 'Enter' && e.key !== 'Tab') return false;
     return true;
   }
 
+  // Replay karakter yang tertahan ke input asal (kalau ternyata manual)
+  function flushPendingToActiveInput() {
+    if (pendingReplay.length === 0) return;
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl.matches(MANUAL_INPUT_SELECTOR)) {
+      for (const ch of pendingReplay) {
+        // Insert karakter di posisi cursor
+        if (typeof activeEl.setRangeText === 'function') {
+          const start = activeEl.selectionStart ?? activeEl.value.length;
+          const end = activeEl.selectionEnd ?? activeEl.value.length;
+          activeEl.setRangeText(ch, start, end, 'end');
+        } else {
+          activeEl.value += ch;
+        }
+        activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+    pendingReplay = [];
+  }
+
   document.addEventListener('keydown', function(e) {
-    if (!isScannerInput(e)) return;
+    if (!isAllowedKey(e)) return;
 
     const activeEl = document.activeElement;
-    const isInManualInput = activeEl && activeEl.matches(MANUAL_INPUT_SELECTOR);
 
-    // Kalau fokus sudah di #inputScan, biarkan alur normal
+    // 1. Fokus sudah di #inputScan → biarkan normal
     if (activeEl && activeEl.id === 'inputScan') {
       resetBuffer();
       return;
     }
 
-    // Jika tombol Enter / Tab ditekan
+    // 2. Enter/Tab → cek apakah buffer scanner
     if (e.key === 'Enter' || e.key === 'Tab') {
-      // Cek apakah buffer terlihat seperti scanner (cepat & panjang)
       if (buffer.length >= MIN_SCAN_LENGTH) {
+        // Scanner terdeteksi
         e.preventDefault();
         e.stopPropagation();
 
@@ -863,42 +890,57 @@ window.STOK_AKTIF = <?= $stokAktif ? 'true' : 'false'; ?>;
         if (inputScan) {
           inputScan.focus();
           inputScan.value = scannedCode;
-
-          // Trigger event input
           inputScan.dispatchEvent(new Event('input', { bubbles: true }));
-
-          // Trigger event Enter agar handler pencarian/keranjang jalan
           inputScan.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Enter',
-            code: 'Enter',
-            keyCode: 13,
-            which: 13,
-            bubbles: true,
-            cancelable: true
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+            bubbles: true, cancelable: true
           }));
         }
       } else {
+        // Bukan scanner → kalau ada pendingReplay, kembalikan ke input asal
+        flushPendingToActiveInput();
         resetBuffer();
       }
       return;
     }
 
-    // Karakter printable: kumpulkan ke buffer & cek kecepatan
+    // 3. Karakter printable
     if (e.key.length === 1) {
       const now = Date.now();
       const delta = now - lastKeyTime;
       lastKeyTime = now;
 
-      // Kalau jeda terlalu lama, reset buffer (bukan scanner)
+      // Jeda lama → pasti manual → kembalikan pending, reset
       if (delta > SCAN_SPEED_THRESHOLD && buffer.length > 0) {
-        resetBuffer();
+        flushPendingToActiveInput();
+        buffer = '';
       }
 
+      const isInManualInput = activeEl && activeEl.matches(MANUAL_INPUT_SELECTOR);
+
+      if (isInManualInput) {
+        // Tahan karakter dulu, jangan langsung masuk input.
+        // Kalau dalam 80ms tidak ada karakter lanjutan → dianggap manual → replay.
+        e.preventDefault();
+        e.stopPropagation();
+        buffer += e.key;
+        pendingReplay.push(e.key);
+
+        if (replayTimer) clearTimeout(replayTimer);
+        replayTimer = setTimeout(() => {
+          // Tidak ada karakter lanjutan → manual → kembalikan ke input
+          flushPendingToActiveInput();
+          buffer = '';
+          replayTimer = null;
+        }, SCAN_SPEED_THRESHOLD);
+        return;
+      }
+
+      // Fokus di luar input → kumpulkan ke buffer saja
       buffer += e.key;
     }
-  }, true); // capture phase
+  }, true);
 
-  // Reset buffer kalau user klik mouse
   document.addEventListener('mousedown', resetBuffer, true);
 })();
 </script>
